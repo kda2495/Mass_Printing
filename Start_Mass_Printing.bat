@@ -1,2 +1,5 @@
-powershell.exe -ExecutionPolicy Bypass -File "%~dp0Mass_Printing.ps1"
+@echo off
+set "PSHELL=powershell.exe"
+where pwsh.exe >nul 2>&1 && set "PSHELL=pwsh.exe"
+%PSHELL% -NoProfile -ExecutionPolicy Bypass -File "%~dp0Mass_Printing.ps1"
 pause
