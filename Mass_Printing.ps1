@@ -1,83 +1,73 @@
 ﻿# Версия скрипта:
-$ScriptVersion = "2.0.7"
+$ScriptVersion = "2.0.8"
 
 # Задержка между печатью файлов в миллисекундах:
 $PrintDelayMs = 3600
 
-# Функция установки шрифта консоли без компиляции кода:
-function Set-ConsoleFont {
-	param (
-		[string]$FontName,
-		[int16]$FontSize
-	)
-	
-	try {
-		try {
-			# Создание типа с функциями kernel32 через System.Reflection.Emit:
-			$FontAssembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object System.Reflection.AssemblyName("ConsoleFontNative")), [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
-			$FontType = $FontAssembly.DefineDynamicModule("ConsoleFontNative").DefineType("ConsoleFontNative.Kernel32", [System.Reflection.TypeAttributes]::Public)
-			
-			$GetStdHandleMethod = $FontType.DefinePInvokeMethod("GetStdHandle", "kernel32.dll", [System.Reflection.MethodAttributes]"Public, Static", [System.Reflection.CallingConventions]::Standard, [IntPtr], [Type[]]@([int]), [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Unicode)
-			$GetStdHandleMethod.SetImplementationFlags($GetStdHandleMethod.GetMethodImplementationFlags() -bor [System.Reflection.MethodImplAttributes]::PreserveSig)
-			
-			$SetFontMethod = $FontType.DefinePInvokeMethod("SetCurrentConsoleFontEx", "kernel32.dll", [System.Reflection.MethodAttributes]"Public, Static", [System.Reflection.CallingConventions]::Standard, [int], [Type[]]@([IntPtr], [int], [IntPtr]), [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Unicode)
-			$SetFontMethod.SetImplementationFlags($SetFontMethod.GetMethodImplementationFlags() -bor [System.Reflection.MethodImplAttributes]::PreserveSig)
-			
-			$Kernel32 = $FontType.CreateType()
-		} catch {
-			# Компиляция типа при недоступности System.Reflection.Emit:
-			$Kernel32 = Add-Type -Namespace "ConsoleFontCompiled" -Name "Kernel32" -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int nStdHandle); [DllImport("kernel32.dll")] public static extern int SetCurrentConsoleFontEx(IntPtr hConsoleOutput, int bMaximumWindow, IntPtr lpConsoleCurrentFontEx);'
+# Функция настройки консоли:
+function Initialize-Console {
+	# Установка шрифта консоли вне Windows Terminal:
+	if (-not $env:WT_SESSION) {
+		# Компиляция типа при первом запуске в текущей сессии:
+		if (-not ('ConsoleFont' -as [type])) {
+			Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class ConsoleFont {
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+	public struct CONSOLE_FONT_INFO_EX {
+		public uint cbSize;
+		public uint nFont;
+		public short dwFontSizeX;
+		public short dwFontSizeY;
+		public int FontFamily;
+		public int FontWeight;
+		[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+		public string FaceName;
+	}
+	[DllImport("kernel32.dll", SetLastError = true)]
+	public static extern bool SetCurrentConsoleFontEx(IntPtr hConsoleOutput, bool bMaximumWindow, ref CONSOLE_FONT_INFO_EX lpConsoleCurrentFontEx);
+	[DllImport("kernel32.dll", SetLastError = true)]
+	public static extern IntPtr GetStdHandle(int nStdHandle);
+	public static void SetFont(string fontName, short fontSize = 12) {
+		IntPtr hConsole = GetStdHandle(-11);
+		CONSOLE_FONT_INFO_EX fontInfo = new CONSOLE_FONT_INFO_EX();
+		fontInfo.cbSize = (uint)Marshal.SizeOf(fontInfo);
+		fontInfo.FaceName = fontName;
+		fontInfo.dwFontSizeY = fontSize;
+		SetCurrentConsoleFontEx(hConsole, false, ref fontInfo);
+	}
+}
+"@
 		}
 		
-		# Заполнение структуры CONSOLE_FONT_INFO_EX в неуправляемой памяти:
-		$FontInfoSize = 84
-		$FontInfo = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($FontInfoSize)
-		try {
-			for ($Offset = 0; $Offset -lt $FontInfoSize; $Offset += 4) {
-				[System.Runtime.InteropServices.Marshal]::WriteInt32($FontInfo, $Offset, 0)
-			}
-			
-			# Размер структуры, высота шрифта и название шрифта:
-			[System.Runtime.InteropServices.Marshal]::WriteInt32($FontInfo, 0, $FontInfoSize)
-			[System.Runtime.InteropServices.Marshal]::WriteInt16($FontInfo, 10, $FontSize)
-			$FaceName = $FontName.ToCharArray()
-			for ($i = 0; $i -lt [Math]::Min($FaceName.Length, 31); $i++) {
-				[System.Runtime.InteropServices.Marshal]::WriteInt16($FontInfo, 20 + 2 * $i, $FaceName[$i])
-			}
-			
-			$null = $Kernel32::SetCurrentConsoleFontEx($Kernel32::GetStdHandle(-11), 0, $FontInfo)
-		} finally {
-			[System.Runtime.InteropServices.Marshal]::FreeHGlobal($FontInfo)
+		[ConsoleFont]::SetFont("Consolas", 16)
+	}
+	
+	# Настройка размера буфера экрана:
+	try {
+		$RawUI = $Host.UI.RawUI
+		$WindowSize = $RawUI.WindowSize
+		$BufferSize = $RawUI.BufferSize
+		
+		# Настройки ширины и высоты буфера экрана:
+		$BufferWidth = [Math]::Max([Math]::Max($BufferSize.Width, 90), $WindowSize.Width)
+		$BufferHeight = [Math]::Max([Math]::Max($BufferSize.Height, 9001), $WindowSize.Height)
+		
+		if ($BufferSize.Width -ne $BufferWidth -or $BufferSize.Height -ne $BufferHeight) {
+			$RawUI.BufferSize = New-Object System.Management.Automation.Host.Size($BufferWidth, $BufferHeight)
+		}
+		
+		# Расширение окна до 90 символов:
+		$WindowWidth = [Math]::Min([Math]::Max($WindowSize.Width, 90), $RawUI.MaxPhysicalWindowSize.Width)
+		if ($WindowWidth -gt $WindowSize.Width) {
+			$RawUI.WindowSize = New-Object System.Management.Automation.Host.Size($WindowWidth, $WindowSize.Height)
 		}
 	} catch { }
 }
 
 # Настройка консоли на Windows:
-# Установка шрифта консоли вне Windows Terminal:
-if (-not $env:WT_SESSION) {
-	Set-ConsoleFont -FontName "Consolas" -FontSize 16
-}
-
-# Настройка размера буфера экрана:
-try {
-	$RawUI = $Host.UI.RawUI
-	$WindowSize = $RawUI.WindowSize
-	$BufferSize = $RawUI.BufferSize
-	
-	# Настройки ширины и высоты буфера экрана:
-	$BufferWidth = [Math]::Max([Math]::Max($BufferSize.Width, 90), $WindowSize.Width)
-	$BufferHeight = [Math]::Max([Math]::Max($BufferSize.Height, 9001), $WindowSize.Height)
-	
-	if ($BufferSize.Width -ne $BufferWidth -or $BufferSize.Height -ne $BufferHeight) {
-		$RawUI.BufferSize = New-Object System.Management.Automation.Host.Size($BufferWidth, $BufferHeight)
-	}
-	
-	# Расширение окна до 90 символов:
-	$WindowWidth = [Math]::Min([Math]::Max($WindowSize.Width, 90), $RawUI.MaxPhysicalWindowSize.Width)
-	if ($WindowWidth -gt $WindowSize.Width) {
-		$RawUI.WindowSize = New-Object System.Management.Automation.Host.Size($WindowWidth, $WindowSize.Height)
-	}
-} catch { }
+Initialize-Console
 
 # Включение UTF-8 по умолчанию:
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -134,7 +124,7 @@ $SelectedPaths = @(Select-PrintFiles)
 # Проверка выбора файлов:
 if ($SelectedPaths.Count -eq 0) {
 	Separator
-	Write-Host "Ошибка: Файлы не выбраны." -ForegroundColor DarkRed
+	Write-Host "Ошибка: Файлы не выбраны" -ForegroundColor DarkRed
 	Separator
 	Write-Host "Нажмите любую клавишу для выхода..."
 	Separator
@@ -207,9 +197,9 @@ if ($PrintedFiles.Count -gt 0) {
 			if (Test-Path -LiteralPath $File.FullName) {
 				try {
 					Move-Item -LiteralPath $File.FullName -Destination $PrintedFolder -Force -ErrorAction Stop
-					Write-Host "$($i + 1)/$($PrintedFiles.Count). Файл $($File.Name) перемещен в $PrintedFolder."
+					Write-Host "$($i + 1)/$($PrintedFiles.Count). Файл $($File.Name) перемещен в $PrintedFolder"
 				} catch {
-					Write-Host "$($i + 1)/$($PrintedFiles.Count). Ошибка: Файл $($File.Name) занят программой и не перемещен." -ForegroundColor DarkRed
+					Write-Host "$($i + 1)/$($PrintedFiles.Count). Ошибка: Файл $($File.Name) занят программой и не перемещен" -ForegroundColor DarkRed
 				}
 			}
 		}
@@ -217,5 +207,5 @@ if ($PrintedFiles.Count -gt 0) {
 	}
 }
 
-Write-Host "Печать завершена. Нажмите любую клавишу для выхода..."
+Write-Host "Печать завершена.`nНажмите любую клавишу для выхода..."
 Separator
