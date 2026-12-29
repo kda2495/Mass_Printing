@@ -82,12 +82,17 @@ Initialize-Console
 # Баннер с версией скрипта:
 Write-Separator
 Write-Host "Mass_Printing $ScriptVersion"
+
+# Вывод сообщения с информацией о системе и используемой версии PowerShell:
 Write-Separator
+Write-Host "$([System.Environment]::OSVersion)"
+Write-Host "PowerShell $($PSVersionTable.PSVersion)"
 
 # Подключение Windows Forms:
 Add-Type -AssemblyName System.Windows.Forms
 
 # Выбор файлов для печати:
+Write-Separator
 Write-Host "Выберите файлы для печати:"
 
 # Формирование списка файлов с естественной сортировкой:
