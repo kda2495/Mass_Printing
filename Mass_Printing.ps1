@@ -1,5 +1,5 @@
 ﻿# Версия скрипта:
-$ScriptVersion = "2.0.8"
+$ScriptVersion = "2.1.0"
 
 # Задержка между печатью файлов в миллисекундах:
 $PrintDelayMs = 3600
@@ -66,17 +66,14 @@ public class ConsoleFont {
 	} catch { }
 }
 
-# Настройка консоли на Windows:
-Initialize-Console
-
 # Включение UTF-8 по умолчанию:
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 # Функция разделителя:
-function Separator {
-	Write-Host "=====================================================" -ForegroundColor Green
+function Write-Separator {
+	Write-Host ('=' * 53) -ForegroundColor Green
 }
 
 # Функция запроса положительного числа:
@@ -85,64 +82,82 @@ function Read-PositiveInt {
 	$Number = 0
 	while ($true) {
 		$InputText = Read-Host $Prompt
-		Separator
+		Write-Separator
 		if ([int]::TryParse($InputText, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$Number) -and $Number -gt 0) {
 			return $Number
 		}
 		Write-Host "Ошибка: Неверный ввод." -ForegroundColor DarkRed
-		Separator
+		Write-Separator
 	}
 }
 
 # Функция выбора файлов для печати:
-function Select-PrintFiles {
-	Add-Type -AssemblyName System.Windows.Forms
-	$TopForm = New-Object System.Windows.Forms.Form
-	$OpenFileDialog = New-Object System.Windows.Forms.OpenFileDialog
+function Select-PrintFile {
+	$Mask = '*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.ppt;*.pptx;*.txt'
+	$Dialog = New-Object System.Windows.Forms.OpenFileDialog -Property @{
+		Multiselect = $true
+		Filter      = "Документы ($($Mask.Replace(';', ',')))|$Mask"
+	}
 	try {
-		$TopForm.TopMost = $true
-		$OpenFileDialog.Multiselect = $true
-		$OpenFileDialog.Filter = "Документы (*.pdf,*.doc,*.docx,*.xls,*.xlsx,*.ppt,*.pptx,*.txt)|*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.ppt;*.pptx;*.txt"
-		if ($OpenFileDialog.ShowDialog($TopForm) -eq 'OK') {
-			return $OpenFileDialog.FileNames
+		if ($Dialog.ShowDialog($OwnerForm) -eq 'OK') {
+			return [System.IO.FileInfo[]]$Dialog.FileNames
 		}
 	} finally {
-		$OpenFileDialog.Dispose()
-		$TopForm.Dispose()
+		$Dialog.Dispose()
 	}
 }
 
+# Функция отправки файла на печать:
+function Send-PrintJob {
+	param ([string]$Path)
+	
+	$StartInfo = [System.Diagnostics.ProcessStartInfo]@{
+		FileName        = $Path
+		Verb            = 'Print'
+		UseShellExecute = $true
+		WindowStyle     = 'Minimized'
+	}
+	[void][System.Diagnostics.Process]::Start($StartInfo)
+}
+
+# Настройка консоли на Windows:
+Initialize-Console
+
 # Баннер с версией скрипта:
-Separator
+Write-Separator
 Write-Host "Mass_Printing $ScriptVersion"
-Separator
+Write-Separator
+
+# Создание окна-владельца диалогов:
+Add-Type -AssemblyName System.Windows.Forms
+$OwnerForm = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
 
 # Выбор файлов для печати:
 Write-Host "Выберите файлы для печати:"
-$SelectedPaths = @(Select-PrintFiles)
+
+# Формирование списка файлов с естественной сортировкой:
+$FilesToPrint = @(Select-PrintFile | Sort-Object { [regex]::Replace($_.Name, '\d+', { $args[0].Value.PadLeft(10, '0') }) })
+$FilesTotal = $FilesToPrint.Count
 
 # Проверка выбора файлов:
-if ($SelectedPaths.Count -eq 0) {
-	Separator
+if ($FilesTotal -eq 0) {
+	Write-Separator
 	Write-Host "Ошибка: Файлы не выбраны" -ForegroundColor DarkRed
-	Separator
+	Write-Separator
 	Write-Host "Нажмите любую клавишу для выхода..."
-	Separator
+	Write-Separator
 	exit
 }
 
-# Формирование списка файлов с естественной сортировкой:
-$FilesToPrint = @(Get-Item -LiteralPath $SelectedPaths | Sort-Object { [regex]::Replace($_.Name, '\d+', { $args[0].Value.PadLeft(10, '0') }) })
-$FilesTotal = $FilesToPrint.Count
-Separator
+Write-Separator
 Write-Host "Выбрано файлов: $FilesTotal"
-Separator
+Write-Separator
 
 # Запрос количества копий:
 $Copies = Read-PositiveInt -Prompt "Введите количество копий"
 
 # Печать файлов:
-$FailedFiles = [System.Collections.Generic.HashSet[string]]::new()
+$FailedPaths = [System.Collections.Generic.HashSet[string]]::new()
 
 for ($Copy = 1; $Copy -le $Copies; $Copy++) {
 	Write-Host "Печать файлов:"
@@ -151,61 +166,62 @@ for ($Copy = 1; $Copy -le $Copies; $Copy++) {
 		Write-Host "Копия ${Copy}: $($i + 1)/$FilesTotal. Печать файла: $($File.Name)"
 		
 		try {
-			Start-Process -FilePath $File.FullName -Verb Print -WindowStyle Minimized -ErrorAction Stop
+			Send-PrintJob -Path $File.FullName
+			Start-Sleep -Milliseconds $PrintDelayMs
 		} catch {
-			Separator
-			Write-Host "Ошибка: Не удалось отправить на печать: $($File.Name): `n$_" -ForegroundColor DarkRed
-			[void]$FailedFiles.Add($File.FullName)
-			continue
+			Write-Separator
+			Write-Host "Ошибка: Не удалось отправить на печать: $($File.Name): `n$($_.Exception.GetBaseException().Message)" -ForegroundColor DarkRed
+			[void]$FailedPaths.Add($File.FullName)
 		}
-		
-		Start-Sleep -Milliseconds $PrintDelayMs
 	}
-	Separator
+	Write-Separator
 }
+
+# Разделение файлов на ошибочные и распечатанные:
+$FailedFiles, $PrintedFiles = $FilesToPrint.Where({ $FailedPaths.Contains($_.FullName) }, 'Split')
 
 # Список файлов с ошибками печати:
 if ($FailedFiles.Count -gt 0) {
 	Write-Host "Не удалось напечатать следующие файлы:" -ForegroundColor DarkRed
-	foreach ($File in $FilesToPrint) {
-		if ($FailedFiles.Contains($File.FullName)) { Write-Host $File.Name -ForegroundColor DarkRed }
-	}
-	Separator
+	$FailedFiles.ForEach({ Write-Host $_.Name -ForegroundColor DarkRed })
+	Write-Separator
 }
-
-# Формирование списка файлов для перемещения:
-$PrintedFiles = @($FilesToPrint | Where-Object { -not $FailedFiles.Contains($_.FullName) })
 
 if ($PrintedFiles.Count -gt 0) {
 	# Запрос на перемещение файлов:
-	$WShell = New-Object -ComObject Wscript.Shell
-	try {
-		$Answer = $WShell.Popup("Переместить распечатанные файлы в папку Распечатано?", 0, "Перемещение файлов", 4 + 32 + 4096)
-	} finally {
-		[void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($WShell)
-	}
+	$Answer = [System.Windows.Forms.MessageBox]::Show($OwnerForm, "Переместить распечатанные файлы в папку Распечатано?", "Перемещение файлов", 'YesNo', 'Question')
 	
 	# Перемещение файлов:
-	if ($Answer -eq 6) {
+	if ($Answer -eq 'Yes') {
 		$PrintedFolder = Join-Path -Path $FilesToPrint[0].DirectoryName -ChildPath "Распечатано_$(Get-Date -Format 'dd.MM.yyyy')"
-		New-Item -ItemType Directory -Force -Path $PrintedFolder | Out-Null
 		
 		Write-Host "Перемещение файлов:"
 		
 		for ($i = 0; $i -lt $PrintedFiles.Count; $i++) {
 			$File = $PrintedFiles[$i]
-			if (Test-Path -LiteralPath $File.FullName) {
-				try {
-					Move-Item -LiteralPath $File.FullName -Destination $PrintedFolder -Force -ErrorAction Stop
-					Write-Host "$($i + 1)/$($PrintedFiles.Count). Файл $($File.Name) перемещен в $PrintedFolder"
-				} catch {
-					Write-Host "$($i + 1)/$($PrintedFiles.Count). Ошибка: Файл $($File.Name) занят программой и не перемещен" -ForegroundColor DarkRed
-				}
+			if (-not (Test-Path -LiteralPath $File.FullName)) { continue }
+			
+			# Подбор свободного имени в папке назначения:
+			$Target = Join-Path -Path $PrintedFolder -ChildPath $File.Name
+			for ($Index = 2; Test-Path -LiteralPath $Target; $Index++) {
+				$Target = Join-Path -Path $PrintedFolder -ChildPath "$($File.BaseName) ($Index)$($File.Extension)"
+			}
+			
+			try {
+				# Создание папки назначения и перенос файла:
+				[void][System.IO.Directory]::CreateDirectory($PrintedFolder)
+				[System.IO.File]::Move($File.FullName, $Target)
+				Write-Host "$($i + 1)/$($PrintedFiles.Count). Файл $([System.IO.Path]::GetFileName($Target)) перемещен в $PrintedFolder"
+			} catch {
+				Write-Host "$($i + 1)/$($PrintedFiles.Count). Ошибка: Файл $($File.Name) не перемещен: $($_.Exception.GetBaseException().Message)" -ForegroundColor DarkRed
 			}
 		}
-		Separator
+		Write-Separator
 	}
 }
 
+# Освобождение окна диалогов:
+$OwnerForm.Dispose()
+
 Write-Host "Печать завершена.`nНажмите любую клавишу для выхода..."
-Separator
+Write-Separator
