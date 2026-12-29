@@ -6,70 +6,24 @@ $PrintDelayMs = 3600
 
 # Функция настройки консоли:
 function Initialize-Console {
-	# Установка шрифта консоли вне Windows Terminal:
-	if (-not $env:WT_SESSION) {
-		# Компиляция типа при первом запуске в текущей сессии:
-		if (-not ('ConsoleFont' -as [type])) {
-			Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class ConsoleFont {
-	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-	public struct CONSOLE_FONT_INFO_EX {
-		public uint cbSize;
-		public uint nFont;
-		public short dwFontSizeX;
-		public short dwFontSizeY;
-		public int FontFamily;
-		public int FontWeight;
-		[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-		public string FaceName;
-	}
-	[DllImport("kernel32.dll", SetLastError = true)]
-	public static extern bool SetCurrentConsoleFontEx(IntPtr hConsoleOutput, bool bMaximumWindow, ref CONSOLE_FONT_INFO_EX lpConsoleCurrentFontEx);
-	[DllImport("kernel32.dll", SetLastError = true)]
-	public static extern IntPtr GetStdHandle(int nStdHandle);
-	public static void SetFont(string fontName, short fontSize = 12) {
-		IntPtr hConsole = GetStdHandle(-11);
-		CONSOLE_FONT_INFO_EX fontInfo = new CONSOLE_FONT_INFO_EX();
-		fontInfo.cbSize = (uint)Marshal.SizeOf(fontInfo);
-		fontInfo.FaceName = fontName;
-		fontInfo.dwFontSizeY = fontSize;
-		SetCurrentConsoleFontEx(hConsole, false, ref fontInfo);
-	}
-}
-"@
-		}
-		
-		[ConsoleFont]::SetFont("Consolas", 16)
-	}
-	
-	# Настройка размера буфера экрана:
 	try {
 		$RawUI = $Host.UI.RawUI
-		$WindowSize = $RawUI.WindowSize
+		
+		# Настройка размера буфера экрана:
 		$BufferSize = $RawUI.BufferSize
-		
-		# Настройки ширины и высоты буфера экрана:
-		$BufferWidth = [Math]::Max([Math]::Max($BufferSize.Width, 90), $WindowSize.Width)
-		$BufferHeight = [Math]::Max([Math]::Max($BufferSize.Height, 9001), $WindowSize.Height)
-		
-		if ($BufferSize.Width -ne $BufferWidth -or $BufferSize.Height -ne $BufferHeight) {
-			$RawUI.BufferSize = New-Object System.Management.Automation.Host.Size($BufferWidth, $BufferHeight)
-		}
+		$BufferSize.Width = [Math]::Max($BufferSize.Width, 90)
+		$BufferSize.Height = [Math]::Max($BufferSize.Height, 9001)
+		$RawUI.BufferSize = $BufferSize
 		
 		# Расширение окна до 90 символов:
-		$WindowWidth = [Math]::Min([Math]::Max($WindowSize.Width, 90), $RawUI.MaxPhysicalWindowSize.Width)
+		$WindowSize = $RawUI.WindowSize
+		$WindowWidth = [Math]::Min(90, $RawUI.MaxPhysicalWindowSize.Width)
 		if ($WindowWidth -gt $WindowSize.Width) {
-			$RawUI.WindowSize = New-Object System.Management.Automation.Host.Size($WindowWidth, $WindowSize.Height)
+			$WindowSize.Width = $WindowWidth
+			$RawUI.WindowSize = $WindowSize
 		}
 	} catch { }
 }
-
-# Включение UTF-8 по умолчанию:
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
 
 # Функция разделителя:
 function Write-Separator {
@@ -98,12 +52,14 @@ function Select-PrintFile {
 		Multiselect = $true
 		Filter      = "Документы ($($Mask.Replace(';', ',')))|$Mask"
 	}
+	$OwnerForm = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
 	try {
 		if ($Dialog.ShowDialog($OwnerForm) -eq 'OK') {
 			return [System.IO.FileInfo[]]$Dialog.FileNames
 		}
 	} finally {
 		$Dialog.Dispose()
+		$OwnerForm.Dispose()
 	}
 }
 
@@ -128,9 +84,8 @@ Write-Separator
 Write-Host "Mass_Printing $ScriptVersion"
 Write-Separator
 
-# Создание окна-владельца диалогов:
+# Подключение Windows Forms:
 Add-Type -AssemblyName System.Windows.Forms
-$OwnerForm = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
 
 # Выбор файлов для печати:
 Write-Host "Выберите файлы для печати:"
@@ -142,9 +97,7 @@ $FilesTotal = $FilesToPrint.Count
 # Проверка выбора файлов:
 if ($FilesTotal -eq 0) {
 	Write-Separator
-	Write-Host "Ошибка: Файлы не выбраны" -ForegroundColor DarkRed
-	Write-Separator
-	Write-Host "Нажмите любую клавишу для выхода..."
+	Write-Host "Ошибка: Файлы не выбраны." -ForegroundColor DarkRed
 	Write-Separator
 	exit
 }
@@ -189,7 +142,12 @@ if ($FailedFiles.Count -gt 0) {
 
 if ($PrintedFiles.Count -gt 0) {
 	# Запрос на перемещение файлов:
-	$Answer = [System.Windows.Forms.MessageBox]::Show($OwnerForm, "Переместить распечатанные файлы в папку Распечатано?", "Перемещение файлов", 'YesNo', 'Question')
+	$OwnerForm = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+	try {
+		$Answer = [System.Windows.Forms.MessageBox]::Show($OwnerForm, "Переместить распечатанные файлы в папку Распечатано?", "Перемещение файлов", 'YesNo', 'Question')
+	} finally {
+		$OwnerForm.Dispose()
+	}
 	
 	# Перемещение файлов:
 	if ($Answer -eq 'Yes') {
@@ -220,8 +178,5 @@ if ($PrintedFiles.Count -gt 0) {
 	}
 }
 
-# Освобождение окна диалогов:
-$OwnerForm.Dispose()
-
-Write-Host "Печать завершена.`nНажмите любую клавишу для выхода..."
+Write-Host "Печать завершена."
 Write-Separator
